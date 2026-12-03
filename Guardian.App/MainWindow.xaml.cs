@@ -35,14 +35,15 @@ public partial class MainWindow : Window
     {
         ContentRendered -= FirstRender;
         StartupLog.Write("Window rendered");
+        LoadScanPreferences();
         await DetectSteamAsync();
-        if(!closed)await FirstGuideAsync();
+        if(!closed&&!scanMode.Quick)await FirstGuideAsync();
     }
     private async void Detect_Click(object sender,RoutedEventArgs e) => await DetectSteamAsync();
     private async Task DetectSteamAsync()
     {
         if (detecting || closed || cts != null || maintenance) return;
-        detecting=true; DetectBtn.IsEnabled=false;
+        detecting=true; DetectBtn.IsEnabled=false; UpdateQuickControls();
         Status.Text="正在识别 Steam 目录；可手动添加目录，不必等待。";
         StartupLog.Write("Steam detection begin");
         try
@@ -61,6 +62,7 @@ public partial class MainWindow : Window
             selectedIds.RemoveWhere(id=>!catalog.Any(g=>g.AppId==id));
             
             UpdateGameLabel();
+            RefreshQuickGames();
             Status.Text=found.Count==0?"未识别本地 Steam 游戏，请手动添加目录。":$"已识别 {found.Count} 个游戏；点击选择游戏设置扫描范围。";
         }
         catch(Exception ex)
@@ -68,14 +70,14 @@ public partial class MainWindow : Window
             StartupLog.Write("Steam detection failed: "+ex);
             if (!closed && cts==null) Status.Text="Steam 目录识别失败，请手动添加。";
         }
-        finally { detecting=false; if(!closed && cts==null) DetectBtn.IsEnabled=true; }
+        finally { detecting=false; if(!closed && cts==null) { DetectBtn.IsEnabled=true; UpdateQuickControls(); } }
     }
     private string[] ReadRoots() => RootsBox.Text.Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
     private void Add_Click(object sender,RoutedEventArgs e) { if(maintenance)return; var dlg=new OpenFolderDialog { Title="选择模组目录" }; if(dlg.ShowDialog(this)==true) RootsBox.Text=string.Join(Environment.NewLine,ReadRoots().Append(dlg.FolderName).Distinct(StringComparer.OrdinalIgnoreCase)); }
     private async void Scan_Click(object sender,RoutedEventArgs e) => await RunScan(false);
     private async void Monitor_Tick(object? sender,EventArgs e)
     {
-        if(MonitorBox.IsChecked!=true || Busy || showingGuide)return;
+        if(scanMode.Quick || MonitorBox.IsChecked!=true || Busy || showingGuide)return;
         // Discover newly created workshop roots even when the selected game previously had none.
         if(selectedIds.Count>0){detecting=true;try{CaptureProfile();var fresh=await Task.Run(SteamPaths.Detect);if(closed)return;catalog=WithGameNames(fresh);var roots=ProfileStore.RootsFor(catalog.Where(g=>selectedIds.Contains(g.AppId)),extraRoots,unassignedRoots);var old=ReadRoots().ToHashSet(StringComparer.OrdinalIgnoreCase);if(!old.SetEquals(roots))RootsBox.Text=string.Join(Environment.NewLine,roots);UpdateGameLabel();}catch(Exception ex){Status.Text="更新监控识别失败："+ex.Message;return;}finally{detecting=false;}}
         if(!closed&&ReadRoots().Length>0)await RunScan(true);
@@ -86,17 +88,21 @@ public partial class MainWindow : Window
         var roots=ReadRoots(); if(roots.Length==0) { GlassMessage.Show(this,"请先选择扫描目录。","提示"); return; }
         if(!automatic){ CaptureProfile(); try{PersistProfile();}catch(Exception ex){StartupLog.Write("Profile save failed: "+ex);} report=null; Results.ItemsSource=null; Details.Clear(); RefreshTiles(); }
         Counts.Text=automatic?"正在检查更新":"正在扫描"; SetProgressState(true,0);
+        bool screenWorkshop=WorkshopBox.IsChecked==true;
+        bool fetchNames=TitleBox.IsChecked==true;
+        var workshop = screenWorkshop ? WorkshopOptions(fetchNames) : null;
         var rootKey=string.Join("\n",roots.OrderBy(x=>x,StringComparer.OrdinalIgnoreCase));
+        if (workshop?.TrustedAuthors.Count > 0) rootKey += "\ntrusted-authors:" + string.Join(",", trustedAuthors.Order());
         if(rootKey!=baselineRoots){baseline=null;baselineRoots=rootKey;changes.Clear();LoadBaseline(rootKey);}
-        bool fetchNames=TitleBox.IsChecked==true; var yaraSnapshot=yara; bool useAmsi=AmsiBox.IsChecked==true;
+        var yaraSnapshot=yara; bool useAmsi=AmsiBox.IsChecked==true;
         var force=ForceBox.IsChecked==true; cts=new CancellationTokenSource(); var token=cts.Token;
-        RecommendedBtn.IsEnabled=ScanBtn.IsEnabled=DetectBtn.IsEnabled=AddBtn.IsEnabled=RootsBox.IsEnabled=ForceBox.IsEnabled=ExportBtn.IsEnabled=QuickYaraBtn.IsEnabled=YaraBtn.IsEnabled=SyncBtn.IsEnabled=TitleBox.IsEnabled=AmsiBox.IsEnabled=false; CancelBtn.IsEnabled=true; UpdateEmptyState();
-        var progress=new Progress<ScanProgress>(p=>{ if(closed||cts==null||cts.Token!=token)return; SetProgressState(true,p.Total==0?0:100.0*p.Done/p.Total); Status.Text=$"{p.Done}/{p.Total}  {p.File}"; });
+        ModeButton.IsEnabled=WorkshopBox.IsEnabled=RecommendedBtn.IsEnabled=ScanBtn.IsEnabled=DetectBtn.IsEnabled=AddBtn.IsEnabled=RootsBox.IsEnabled=ForceBox.IsEnabled=ExportBtn.IsEnabled=QuickYaraBtn.IsEnabled=YaraBtn.IsEnabled=SyncBtn.IsEnabled=TitleBox.IsEnabled=AmsiBox.IsEnabled=false; CancelBtn.IsEnabled=true; UpdateEmptyState();
+        var progress=new Progress<ScanProgress>(p=>{ if(closed||cts==null||cts.Token!=token)return; SetProgressState(true,p.Total==0?0:100.0*p.Done/p.Total); Status.Text=p.Total>0?$"{p.Done}/{p.Total}  {p.File}":p.File; });
         try
         {
-            var next=await Task.Run(()=>new Scanner().Scan(roots,force&&!automatic,progress,token,yaraSnapshot,useAmsi));
+            var next=await Task.Run(()=>new Scanner().ScanAsync(roots,force&&!automatic,progress,token,yaraSnapshot,useAmsi,workshop));
             next=AssociateGames(next);
-            if(fetchNames)
+            if(fetchNames && !screenWorkshop)
             {
                 Status.Text="正在查询 Steam 工坊标题…";
                 // Reuse names in automatic scans; query new IDs, or manually refresh all.
@@ -110,8 +116,10 @@ public partial class MainWindow : Window
                 }
                 else next=await WorkshopNames.ResolveAsync(next,token);
             }
+            token.ThrowIfCancellationRequested();
+            if (closed) return;
             var old=baseline;
-            var rows=next.Files.Select(r=>{
+            var rows=next.Files.Where(r=>!r.IsWorkshopFinding).Select(r=>{
                 string change="基线";
                 if(old!=null){if(!old.TryGetValue(r.Path,out var prev))change="新增";else if(r.Sha256.Length==0||prev.Sha256.Length==0)change="未确认";else if(r.Sha256!=prev.Sha256)change="已更新";else change=automatic?prev.Change:"未变化";}
                 if((change is "新增" or "已更新") && (old==null||!old.TryGetValue(r.Path,out var prior)||prior.Sha256!=r.Sha256))RecordChange(change,r);
@@ -121,16 +129,16 @@ public partial class MainWindow : Window
             // An incomplete scan does not establish removal.
             if(old!=null && !next.Warnings.Any(w=>w.StartsWith("目录未完整扫描")||w.StartsWith("目录不存在")||w.StartsWith("无效目录")||w.StartsWith("跳过重解析点目录")))foreach(var prev in old.Values.Where(r=>!current.ContainsKey(r.Path)))RecordChange("未再发现",prev);
             if(!next.Warnings.Any(w=>w.StartsWith("目录未完整扫描")||w.StartsWith("目录不存在")||w.StartsWith("无效目录")||w.StartsWith("跳过重解析点目录"))){baseline=current;await SaveBaseline(rootKey);}
-            report=next with {Files=rows};
-            RememberRiskHistory(rows);
+            report=next with {Files=[.. rows, .. next.Files.Where(r=>r.IsWorkshopFinding)]};
+            RememberRiskHistory(report.Files);
             ApplyFilter(); RefreshTiles(); var f=report.Files;
-            Counts.Text=$"文件 {f.Count}  |  极高 {f.Count(x=>x.Analysis.Risk==Risk.Critical)}  |  高 {f.Count(x=>x.Analysis.Risk==Risk.High)}  |  复核 {f.Count(x=>x.Analysis.Risk==Risk.Review)}  |  未知 {f.Count(x=>x.Analysis.Risk==Risk.Unknown)}  |  未发现 {f.Count(x=>x.Analysis.Risk==Risk.Clear)}";
-            SetProgressState(false); Status.Text=f.Count==0?"未找到待扫描文件；请检查目录。":$"扫描完成，缓存命中 {f.Count(x=>x.Cached)}，下载线索 {f.Count(x=>x.DownloadLabel is "直接文件下载 API" or "疑似下载落盘" or "联网+写入（待核实）")}，警告 {report.Warnings.Count} 条。未发现风险不代表安全。";
+            Counts.Text=$"文件 {rows.Count}  |  工坊异常 {f.Count(x=>x.IsWorkshopFinding)}  |  极高 {f.Count(x=>x.Analysis.Risk==Risk.Critical)}  |  高 {f.Count(x=>x.Analysis.Risk==Risk.High)}  |  复核 {f.Count(x=>x.Analysis.Risk==Risk.Review)}  |  未知 {f.Count(x=>x.Analysis.Risk==Risk.Unknown)}  |  未发现 {f.Count(x=>x.Analysis.Risk==Risk.Clear)}";
+            SetProgressState(false); Status.Text=$"扫描完成 · 缓存命中 {f.Count(x=>x.Cached)} · 信任作者跳过 {next.TrustedItemsSkipped} 个模组 · 警告 {report.Warnings.Count} 条";
             ExportBtn.IsEnabled=true;
         }
         catch(OperationCanceledException) { report=null;Results.ItemsSource=null;RefreshTiles();Counts.Text="已取消"; Status.Text="本次扫描未完成，不能据此判断安全。"; SetProgressState(false); }
         catch(Exception ex) { report=null;Results.ItemsSource=null;RefreshTiles();StartupLog.Write("Scan failed: "+ex); Counts.Text="扫描失败"; Status.Text=ex.Message; SetProgressState(false); }
-        finally { cts.Dispose(); cts=null; if(!closed) { SetProgressState(false); UpdateEmptyState(); RecommendedBtn.IsEnabled=ScanBtn.IsEnabled=AddBtn.IsEnabled=RootsBox.IsEnabled=ForceBox.IsEnabled=true; DetectBtn.IsEnabled=!detecting; CancelBtn.IsEnabled=false; QuickYaraBtn.IsEnabled=YaraBtn.IsEnabled=SyncBtn.IsEnabled=TitleBox.IsEnabled=AmsiBox.IsEnabled=true; ExportBtn.IsEnabled=report!=null; } }
+        finally { cts.Dispose(); cts=null; if(!closed) { SetProgressState(false); UpdateEmptyState(); ModeButton.IsEnabled=WorkshopBox.IsEnabled=RecommendedBtn.IsEnabled=ScanBtn.IsEnabled=AddBtn.IsEnabled=RootsBox.IsEnabled=ForceBox.IsEnabled=true; DetectBtn.IsEnabled=!detecting; CancelBtn.IsEnabled=false; QuickYaraBtn.IsEnabled=YaraBtn.IsEnabled=SyncBtn.IsEnabled=TitleBox.IsEnabled=AmsiBox.IsEnabled=true; ExportBtn.IsEnabled=report!=null; } }
     }
     private void Cancel_Click(object sender,RoutedEventArgs e) => cts?.Cancel();
     private void Filter_Changed(object sender,SelectionChangedEventArgs e) { UpdateTileSelection(); if(report!=null) ApplyFilter(); }
@@ -146,7 +154,17 @@ public partial class MainWindow : Window
         if(Details==null) return;
         if(Results.SelectedItem is not ScanRow r) { Details.Clear(); UpdateSelection(null); return; }
         UpdateSelection(r);
-        var b=new StringBuilder(); b.AppendLine($"{r.RiskLabel} | {r.Analysis.Kind} | {r.Size:N0} bytes"); b.AppendLine($"游戏: {r.GameName} [{r.AppId}] | Mod: {r.Mod} | {r.NameSource} | ID: {r.WorkshopId} | {r.Change}"); b.AppendLine($"下载行为：{r.DownloadLabel} | YARA：{r.YaraLabel} | AMSI：{r.AmsiLabel} | 同类线索：{r.Similarity}"); b.AppendLine("静态域名线索（不主动访问）: "+(r.Analysis.Hosts?.Count>0?string.Join(", ",r.Analysis.Hosts):"未发现")); b.AppendLine(r.Path); b.AppendLine("SHA-256: "+(r.Sha256.Length==0?"未计算":r.Sha256)); if(r.Analysis.Error!=null)b.AppendLine(r.Analysis.Error);
+        var b=new StringBuilder(); b.AppendLine($"{r.RiskLabel} | {r.Analysis.Kind}" + (r.IsWorkshopFinding?"":$" | {r.Size:N0} bytes"));
+        b.AppendLine($"游戏：{r.GameName} [{r.AppId}] | {r.Mod} | {r.NameSource} | 工坊 ID：{r.WorkshopId}");
+        if(WorkshopScreening.IsAuthorId(r.AuthorId)) b.AppendLine($"作者 SteamID64：{r.AuthorId}");
+        b.AppendLine(r.Path);
+        if(!r.IsWorkshopFinding)
+        {
+            b.AppendLine($"变动：{r.Change} | 下载行为：{r.DownloadLabel} | YARA：{r.YaraLabel} | AMSI：{r.AmsiLabel} | 同类线索：{r.Similarity}");
+            b.AppendLine("静态域名线索（不主动访问）："+(r.Analysis.Hosts?.Count>0?string.Join(", ",r.Analysis.Hosts):"未发现"));
+            b.AppendLine("SHA-256："+(r.Sha256.Length==0?"未计算":r.Sha256));
+            if(r.Analysis.Error!=null)b.AppendLine(r.Analysis.Error);
+        }
         foreach(var ev in r.Analysis.Evidence) b.AppendLine($"[{ev.Risk}] {ev.Rule}\n  {ev.Method}\n  {ev.Detail}");
         if(r.Analysis.Fingerprints?.Count>0)b.AppendLine("\n归一化 IL 方法指纹 (il-v1):\n"+string.Join("\n",r.Analysis.Fingerprints));
         Details.Text=b.ToString();
@@ -157,7 +175,7 @@ public partial class MainWindow : Window
         try{Scanner.Export(report,dlg.FileName);Status.Text="报告已导出："+dlg.FileName;}catch(Exception ex){GlassMessage.Show(this,ex.Message);}
     }
     private void Blacklist_Click(object sender,RoutedEventArgs e) { if(maintenance)return; try { Scanner.EnsureData(); Process.Start(new ProcessStartInfo("notepad.exe", "\""+Scanner.BlacklistPath+"\""){UseShellExecute=false}); } catch(Exception ex){GlassMessage.Show(this,ex.Message);} }
-    private void Workshop_Click(object sender,RoutedEventArgs e) { if(Results.SelectedItem is ScanRow r && ulong.TryParse(r.WorkshopId,out var id)) { try { Process.Start(new ProcessStartInfo($"https://steamcommunity.com/sharedfiles/filedetails/?id={id}"){UseShellExecute=true}); }catch(Exception ex){GlassMessage.Show(this,ex.Message);} } else GlassMessage.Show(this,"该文件没有可识别的工坊 ID。"); }
+    private void Workshop_Click(object sender,RoutedEventArgs e) { var selected=scanMode.Quick?(QuickResults.SelectedItem as QuickFinding)?.WorkshopId:(Results.SelectedItem as ScanRow)?.WorkshopId; if(ulong.TryParse(selected,out var id)) { try { Process.Start(new ProcessStartInfo($"https://steamcommunity.com/sharedfiles/filedetails/?id={id}"){UseShellExecute=true}); }catch(Exception ex){GlassMessage.Show(this,ex.Message);} } else GlassMessage.Show(this,"所选模组没有可识别的工坊 ID。"); }
     private void CopyHash_Click(object sender,RoutedEventArgs e) { if(Results.SelectedItem is ScanRow r && r.Sha256.Length>0) try { Clipboard.SetText(r.Sha256);Status.Text="SHA-256 已复制"; } catch(Exception ex){GlassMessage.Show(this,ex.Message);} }
     private void Warnings_Click(object sender,RoutedEventArgs e) { Details.Text=report==null?"尚未扫描。":report.Warnings.Count==0?"没有目录或缓存警告。":string.Join(Environment.NewLine,report.Warnings); }
     private void RecordChange(string kind,ScanRow row)

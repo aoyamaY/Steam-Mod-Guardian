@@ -15,9 +15,9 @@ public partial class MainWindow
     {
         CaptureProfile();var chosen=games.ToList();selectedIds.Clear();foreach(var g in chosen)selectedIds.Add(g.AppId);
         RootsBox.Text=string.Join(Environment.NewLine,ProfileStore.RootsFor(chosen,extraRoots,unassignedRoots));
-        UpdateGameLabel();InvalidateReport();try{PersistProfile();}catch(Exception ex){StartupLog.Write("Profile save failed: "+ex);}Status.Text=$"扫描范围已替换；{chosen.Count(g=>g.Roots.Count==0)} 个所选游戏无自动识别模组目录，需手动添加。";
+        UpdateGameLabel();RefreshQuickGames();InvalidateReport();try{PersistProfile();}catch(Exception ex){StartupLog.Write("Profile save failed: "+ex);}Status.Text=$"扫描范围已替换；{chosen.Count(g=>g.Roots.Count==0)} 个所选游戏无自动识别模组目录，需手动添加。";
     }
-    private void InvalidateReport(){report=null;Results.ItemsSource=null;Details.Clear();ExportBtn.IsEnabled=false;Counts.Text="需要重新扫描";baseline=null;baselineRoots="";RefreshTiles();}
+    private void InvalidateReport(){report=null;Results.ItemsSource=null;Details.Clear();ExportBtn.IsEnabled=false;Counts.Text="需要重新扫描";baseline=null;baselineRoots="";RefreshTiles();if(quickReport!=null)ShowQuickReport(null);}
     private bool ConfirmReplace()=>ReadRoots().Length==0||GlassMessage.Show(this,"选择游戏将切换扫描范围。单选游戏的额外目录会随该游戏保存；未关联目录会保留。继续？","扫描范围",MessageBoxButton.OKCancel,MessageBoxImage.Question)==MessageBoxResult.OK;
     private void Games_Click(object sender,RoutedEventArgs e)
     {
@@ -52,7 +52,7 @@ public partial class MainWindow
     }
     private void SetMaintenance(bool value)
     {
-        maintenance=value;RecommendedBtn.IsEnabled=RootsBox.IsEnabled=ScanBtn.IsEnabled=AddBtn.IsEnabled=DetectBtn.IsEnabled=QuickYaraBtn.IsEnabled=YaraBtn.IsEnabled=SyncBtn.IsEnabled=TitleBox.IsEnabled=AmsiBox.IsEnabled=!value;
+        maintenance=value;ModeButton.IsEnabled=WorkshopBox.IsEnabled=RecommendedBtn.IsEnabled=RootsBox.IsEnabled=ScanBtn.IsEnabled=AddBtn.IsEnabled=DetectBtn.IsEnabled=QuickYaraBtn.IsEnabled=YaraBtn.IsEnabled=SyncBtn.IsEnabled=TitleBox.IsEnabled=AmsiBox.IsEnabled=!value;
     }
     private async void Quarantine_Click(object sender,RoutedEventArgs e)
     {
@@ -97,20 +97,21 @@ public partial class MainWindow
             RootsBox.Text=string.Join(Environment.NewLine,roots);
             cts=new CancellationTokenSource();var token=cts.Token;CancelBtn.IsEnabled=true;
             SetProgressState(true,0); var progress=new Progress<ScanProgress>(p=>{if(closed||cts==null||cts.Token!=token)return;SetProgressState(true,p.Total==0?0:100.0*p.Done/p.Total);Status.Text=$"启动前复查 {p.Done}/{p.Total}";});
-            var next=await Task.Run(()=>new Scanner().Scan(roots,true,progress,token,engine,useAmsi));if(closed)return;
+            var workshop=WorkshopBox.IsChecked==true?WorkshopOptions(TitleBox.IsChecked==true):null;
+            var next=await Task.Run(()=>new Scanner().ScanAsync(roots,true,progress,token,engine,useAmsi,workshop));if(closed)return;
             report=AssociateGames(next);RememberRiskHistory(report.Files);ApplyFilter();RefreshTiles();ExportBtn.IsEnabled=true;var files=report.Files;
             int block=files.Count(x=>x.Analysis.Risk is Risk.High or Risk.Critical or Risk.Unknown || x.YaraLabel.StartsWith("失败：") || x.AmsiLabel.StartsWith("失败："));
             int review=files.Count(x=>x.Analysis.Risk==Risk.Review);
             Counts.Text=$"启动前复查：{files.Count} 个文件，阻止项 {block}，需复核 {review}，警告 {report.Warnings.Count}";
-            if(block>0||report.Warnings.Count>0){Status.Text="未通过启动检查；请查看风险和扫描警告。";GlassMessage.Show(this,"存在高危、未知或扫描警告，本工具不会启动游戏。请处理后重新检查。");return;}
+            if(block>0||report.Warnings.Except(report.WorkshopWarnings).Any()){Status.Text="未通过启动检查；请查看风险和扫描警告。";GlassMessage.Show(this,"存在高危、未知或本地扫描警告，本工具不会启动游戏。请处理后重新检查。");return;}
             if(GlassMessage.Show(this,$"已复查 {files.Count} 个可扫描文件，需复核 {review} 个。请确认已人工核对可疑行为。未发现高危不代表安全；Steam 仍可能更新文件。\n\n继续启动 {target.Name}？","确认启动",MessageBoxButton.OKCancel,MessageBoxImage.Warning)!=MessageBoxResult.OK)return;
             // Recheck file identities immediately after the confirmation; never trust an old report.
             var finalCatalog=await Task.Run(SteamPaths.Detect);if(closed)return;
             var finalGame=finalCatalog.FirstOrDefault(g=>g.AppId==id&&g.Installed)??throw new IOException("游戏安装状态变化，请重新检查。");
             if(!target.Roots.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(finalGame.Roots))throw new IOException("工坊目录发生变化，请重新检查。");
-            var final=await Task.Run(()=>new Scanner().Scan(roots,false,progress,token,engine,useAmsi));if(closed)return;
+            var final=await Task.Run(()=>new Scanner().ScanAsync(roots,false,progress,token,engine,useAmsi,workshop));if(closed)return;
             token.ThrowIfCancellationRequested();
-            if(final.Warnings.Count>0||final.Files.Any(r=>r.Analysis.Risk is Risk.High or Risk.Critical or Risk.Unknown || r.YaraLabel.StartsWith("失败：") || r.AmsiLabel.StartsWith("失败："))||!LaunchChecks.SameFiles(next,final))
+            if(final.Warnings.Except(final.WorkshopWarnings).Any()||final.TrustedItemsSkipped!=next.TrustedItemsSkipped||final.Files.Any(r=>r.Analysis.Risk is Risk.High or Risk.Critical or Risk.Unknown || r.YaraLabel.StartsWith("失败：") || r.AmsiLabel.StartsWith("失败："))||!LaunchChecks.SameFiles(next,final))
             {report=AssociateGames(final);RememberRiskHistory(report.Files);ApplyFilter();RefreshTiles();Status.Text="复查发现变化，已取消启动。";GlassMessage.Show(this,"确认后文件、检测结果或扫描范围发生变化，请重新检查。");return;}
             Process.Start(new ProcessStartInfo("steam://rungameid/"+id){UseShellExecute=true});Status.Text="已向 Steam 请求启动；未提供持续加载拦截。";
         }

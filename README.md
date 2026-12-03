@@ -13,6 +13,8 @@ Steam Mod Guardian is an unofficial desktop tool that inspects mod files before 
 ## Highlights
 
 - Steam library detection, multi-game selection, Workshop titles and optional Chinese store names.
+- Quick mode checks one Steam game and lists mods with file download evidence or unusual Workshop statistics. Professional mode keeps the full scanner and its tools. Choose a mode at first launch and switch from the title bar.
+- Workshop statistics screening covers items published in the past seven days. It flags current subscribers above unique visits, or ratings or awards above 10% of current subscribers. Add an author by SteamID64 or from a scan result to skip that author's verified Workshop items.
 - SHA-256, signed community indicators, local domain/IP lists, persistent scan baselines and update checks.
 - Managed IL inspection, bounded call-graph correlation, async state-machine links, script heuristics, PE imports and bounded embedded-payload/ZIP inspection.
 - **New in 2.1.0:** bounded intraprocedural control-flow/taint analysis, constant string reconstruction, and SimHash similarity over normalized IL n-grams.
@@ -20,9 +22,9 @@ Steam Mod Guardian is an unofficial desktop tool that inspects mod files before 
 - Optional local capa, FLOSS and TLSH analysis for selected files; TCP/module observation and limited ETW event counts.
 - Risk filters, evidence export, hash-verified quarantine/restore and pre-launch rechecks.
 
-## Download and run (portable)
+## Download and run
 
-When a maintainer has published a release, download `SteamModGuardian-2.1.0-win-x64-portable.zip` and its `.sha256` from the repository's Releases page (or download the successful build artifact from Actions). Verify the ZIP checksum, extract the **entire** folder, and launch `Steam Mod Guardian.exe`. No installer, .NET Runtime installation, account or administrator access is required for ordinary static scanning. Do not move only the EXE. The self-contained build is Windows x64; other architectures are not currently packaged. Windows 11 is recommended for Acrylic appearance.
+Download the Windows x64 installer (`*-setup.exe`) or portable ZIP (`*-portable.zip`), with its `.sha256`, from Releases or a successful Actions build. The installer sets up the app for the current Windows user, adds a Start menu shortcut and supports uninstalling through Windows Settings. For portable use, extract the entire ZIP and run `Steam Mod Guardian.exe`. Both packages include the .NET runtime.
 
 1. Refresh the Steam library or choose local mod folders under advanced settings.
 2. Select games, then choose the recommended scan.
@@ -41,7 +43,7 @@ When a maintainer has published a release, download `SteamModGuardian-2.1.0-win-
 | capa / FLOSS / TLSH | Optional local CLI | Selected-file auxiliary analysis: capabilities, recovered host hints, TLSH digest and optional reference-file distance |
 | AMSI | Optional Windows provider | Provider availability and cloud policy vary |
 | TCP/modules / ETW | Local runtime observation | ETW requires elevation, aggregates selected-PID event names/counts for up to 60 s |
-| VirusTotal / signed community sync / Steam title lookup | Online optional | Not required for local scanning |
+| VirusTotal / signed community sync / Steam Workshop screening | Online | Optional in professional mode |
 
 ### Optional tools
 
@@ -53,7 +55,7 @@ Direct file-download or suspected download-to-disk capabilities are deliberately
 
 ## Privacy
 
-Local static scanning does not upload samples. Steam title queries, YARA downloading, VirusTotal hash/domain lookup, and signed community updates are optional network operations. AMSI may use the configured provider's cloud protection/sample submission policy. Turn off online title lookup to avoid Steam title requests during scans. External analyzers are trusted third-party software, not network-isolated. Do not analyze untrusted files while the app is elevated for ETW. ETW briefly enables kernel providers; only event names and counts for the selected PID are retained by this feature. Do not post unredacted logs or reports publicly. Settings remain in `%LOCALAPPDATA%\DuckovModGuardian` for migration compatibility; the application files themselves are portable.
+Local static scanning does not upload samples. Workshop screening sends item IDs to Steam to check public metadata. Professional mode supports offline scanning when both Workshop screening and online titles are disabled. Author exclusions require Steam to confirm the publisher. YARA downloading, VirusTotal lookup and signed community sync are optional. AMSI may use the configured provider's cloud protection and sample submission policy. External analyzers are trusted third-party software, not network-isolated. Do not analyze untrusted files while the app is elevated for ETW. ETW briefly enables kernel providers and retains only event names and counts for the selected PID. Do not post unredacted logs or reports publicly. Settings remain in `%LOCALAPPDATA%\DuckovModGuardian` after uninstall.
 
 ## Build from source
 

@@ -323,7 +323,7 @@
         </Style>
     </Window.Resources>
 
-    <Border x:Name="AcrylicSurface" Background="#14181F" CornerRadius="14" BorderThickness="0"><Grid Background="Transparent">
+    <Border x:Name="AcrylicSurface" Background="#14181F" BorderThickness="0"><Grid Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="68"/>
             <RowDefinition Height="*"/>
@@ -340,10 +340,12 @@
                     <Image Source="Assets/AppIcon.png" Width="38" Height="38" Margin="0,0,12,0" RenderOptions.BitmapScalingMode="HighQuality"/>
                     <StackPanel>
                         <TextBlock Text="Steam Mod Guardian" FontSize="18" FontWeight="SemiBold"/>
-                        <TextBlock Text="模组安全卫士 · 2.1.0" FontSize="11.5" Foreground="{StaticResource SubtleBrush}"/>
+                        <TextBlock x:Name="ModeCaption" Text="模组安全卫士 · 专业模式" FontSize="11.5" Foreground="{StaticResource SubtleBrush}"/>
                     </StackPanel>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="ModeButton" Content="切换到快速模式" Style="{StaticResource PillButton}" Click="SwitchMode_Click"/>
+                    <Button Content="信任作者" Style="{StaticResource PillButton}" Click="TrustedAuthors_Click"/>
                     <Button Content="使用指南" Style="{StaticResource PillButton}" Margin="0,0,10,0" Padding="12,6" Click="Help_Click"/>
                     <Button x:Name="MinimizeButton" Style="{StaticResource TitleBarButton}" ToolTip="最小化" AutomationProperties.Name="最小化" Click="Minimize_Click"/>
                     <Button x:Name="MaximizeButton" Style="{StaticResource TitleBarButton}" ToolTip="最大化 / 还原" AutomationProperties.Name="最大化 / 还原" Click="MaxRestore_Click"/>
@@ -352,7 +354,7 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Row="1" Margin="12,0,12,10">
+        <Grid x:Name="ProfessionalPanel" Grid.Row="1" Margin="12,0,12,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="265" MinWidth="215"/>
                 <ColumnDefinition Width="10"/>
@@ -394,7 +396,9 @@
                         <TextBlock x:Name="AmsiText" Text="AMSI 未启用" Foreground="{StaticResource SubtleBrush}" TextWrapping="Wrap" Margin="26,0,0,6"/>
                         <CheckBox x:Name="ForceBox" Content="忽略缓存，完整重新分析（更慢，但更稳妥）"/>
                         <CheckBox x:Name="MonitorBox" Content="每 60 秒检查更新（适合盯工坊自动更新）"/>
-                        <CheckBox x:Name="TitleBox" Content="在线查询工坊标题（只发送工坊 ID）" IsChecked="False"/>
+                        <CheckBox x:Name="TitleBox" Content="显示在线工坊标题" IsChecked="False"/>
+                        <CheckBox x:Name="WorkshopBox" Content="检查工坊统计并应用作者白名单" IsChecked="True" Click="WorkshopSettings_Click"/>
+                        <TextBlock Text="工坊筛选会向 Steam 发送工坊 ID，查询作者和公开统计。" Foreground="{StaticResource SubtleBrush}" TextWrapping="Wrap"/>
 
                         <TextBlock Text="更多工具" Style="{StaticResource SectionTitle}" Margin="0,10,0,8"/>
                         <WrapPanel>
@@ -527,6 +531,7 @@
                         <WrapPanel>
                             <Button x:Name="QuarantineBtn" Content="隔离高危文件" Style="{StaticResource PillButton}" BorderBrush="#AAFF7E87" Click="Quarantine_Click" IsEnabled="False"/>
                             <Button x:Name="WorkshopBtn" Content="打开工坊页面" Style="{StaticResource PillButton}" Click="Workshop_Click" IsEnabled="False"/>
+                            <Button x:Name="TrustAuthorButton" Content="信任所选作者" Style="{StaticResource PillButton}" Click="TrustSelected_Click" IsEnabled="False"/>
                             <Button x:Name="HashBtn" Content="复制 SHA-256" Style="{StaticResource PillButton}" Click="CopyHash_Click" IsEnabled="False"/>
                             <Button x:Name="EvidenceBtn" Content="导出举报证据" Style="{StaticResource PillButton}" Click="Evidence_Click" IsEnabled="False"/>
                         </WrapPanel>
@@ -553,6 +558,50 @@
                     </Grid>
                 </Border>
             </Grid>
+        </Grid>
+
+        <Grid x:Name="QuickPanel" Grid.Row="1" MaxWidth="1040" Margin="20,8,20,14" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Border Style="{StaticResource GlassBorderStyle}" Padding="24" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="扫描模组安全" FontSize="28" FontWeight="SemiBold"/>
+                    <TextBlock Text="选择一个 Steam 游戏。扫描显示文件下载线索，以及最近 7 天发布的工坊模组的统计异常。"
+                               TextWrapping="Wrap" Foreground="{StaticResource SubtleBrush}" Margin="0,6,0,16"/>
+                    <WrapPanel>
+                        <ComboBox x:Name="QuickGameBox" Width="350" DisplayMemberPath="DisplayName" SelectionChanged="QuickGame_Changed"
+                                  AutomationProperties.Name="选择 Steam 游戏" Margin="0,0,10,6"/>
+                        <Button x:Name="QuickScanButton" Content="扫描模组" Style="{StaticResource PrimaryButton}" Click="QuickScan_Click" IsEnabled="False"/>
+                        <Button x:Name="QuickCancelButton" Content="取消扫描" Style="{StaticResource PillButton}" Click="Cancel_Click" IsEnabled="False"/>
+                        <Button Content="刷新游戏库" Style="{StaticResource PillButton}" Click="Detect_Click"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+            <Border Grid.Row="1" Style="{StaticResource GlassBorderStyle}" Padding="20">
+                <DockPanel>
+                    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <TextBlock x:Name="QuickCount" Text="高危模组" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                        <Button x:Name="QuickWarnings" Content="扫描警告" Style="{StaticResource PillButton}" Click="QuickWarnings_Click" IsEnabled="False"/>
+                        <Button x:Name="QuickWorkshopButton" Content="打开工坊页面" Style="{StaticResource PillButton}" Click="Workshop_Click" IsEnabled="False"/>
+                        <Button x:Name="QuickTrustButton" Content="信任所选作者" Style="{StaticResource PillButton}" Click="TrustSelected_Click" IsEnabled="False"/>
+                    </WrapPanel>
+                    <TextBox x:Name="QuickDetails" DockPanel.Dock="Bottom" Visibility="Collapsed" Height="112" IsReadOnly="True"
+                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Margin="0,10,0,0"/>
+                    <Grid>
+                        <DataGrid x:Name="QuickResults" AutoGenerateColumns="False" SelectionMode="Single" SelectionChanged="QuickResult_Changed">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="模组" Binding="{Binding Name}" Width="2*"/>
+                                <DataGridTextColumn Header="高危线索" Binding="{Binding Reason}" Width="3*"/>
+                                <DataGridTextColumn Header="工坊 ID" Binding="{Binding WorkshopId}" Width="115"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <TextBlock x:Name="QuickHint" Text="请选择游戏并开始扫描。" HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource SubtleBrush}" IsHitTestVisible="False"/>
+                    </Grid>
+                </DockPanel>
+            </Border>
         </Grid>
 
         <Border Grid.Row="2" Margin="12,0,12,12" Style="{StaticResource GlassBorderStyle}" Padding="12,10">

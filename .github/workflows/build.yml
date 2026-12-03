@@ -1,4 +1,4 @@
-name: Windows portable build
+name: Windows packages
 on:
   push:
     branches: [main]
@@ -22,16 +22,18 @@ jobs:
           $sdk = dotnet --version
           if ($LASTEXITCODE -ne 0 -or $sdk -notmatch '^8\.0\.') { throw "Expected .NET 8 SDK, got: $sdk" }
           Write-Host "Selected .NET SDK: $sdk"
-      - name: Build and test portable package
+      - name: Build and test portable ZIP and installer
         shell: pwsh
-        run: ./scripts/build-release.ps1
-      - name: Upload portable ZIP and SHA256
+        run: ./scripts/build-release.ps1 -TestInstaller
+      - name: Upload both packages and SHA256 files
         uses: actions/upload-artifact@v4
         with:
-          name: SteamModGuardian-win-x64-portable
+          name: SteamModGuardian-win-x64
           path: |
-            dist/*.zip
-            dist/*.sha256
+            dist/SteamModGuardian-*-win-x64-portable.zip
+            dist/SteamModGuardian-*-win-x64-portable.zip.sha256
+            dist/SteamModGuardian-*-win-x64-setup.exe
+            dist/SteamModGuardian-*-win-x64-setup.exe.sha256
           if-no-files-found: error
   release:
     name: Publish tagged release
@@ -44,7 +46,7 @@ jobs:
       - name: Download verified build artifacts
         uses: actions/download-artifact@v4
         with:
-          name: SteamModGuardian-win-x64-portable
+          name: SteamModGuardian-win-x64
           path: release-assets
       - name: Publish GitHub Release
         shell: bash
@@ -58,13 +60,12 @@ jobs:
             exit 1
           fi
           version="${RELEASE_TAG#v}"
-          name="SteamModGuardian-${version}-win-x64-portable"
+          portable="SteamModGuardian-${version}-win-x64-portable.zip"
+          installer="SteamModGuardian-${version}-win-x64-setup.exe"
           cd release-assets
-          test -f "$name.zip"
-          test -f "$name.zip.sha256"
-          sha256sum --check "$name.zip.sha256"
+          sha256sum --check "${portable}.sha256" "${installer}.sha256"
           gh release create "$RELEASE_TAG" \
-            "$name.zip" "$name.zip.sha256" \
+            "$portable" "${portable}.sha256" "$installer" "${installer}.sha256" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Steam Mod Guardian $RELEASE_TAG" \

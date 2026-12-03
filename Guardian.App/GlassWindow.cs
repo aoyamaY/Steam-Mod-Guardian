@@ -19,7 +19,7 @@ internal class GlassWindow : Window
         FontFamily=owner.FontFamily; FontSize=owner.FontSize; Foreground=owner.Foreground; Background=new SolidColorBrush(Color.FromRgb(24,28,35));
         Resources.MergedDictionaries.Add(owner.Resources);
         WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=0, GlassFrameThickness=new Thickness(0), ResizeBorderThickness=new Thickness(resizable?7:0), UseAeroCaptionButtons=false });
-        var frame=new Border{Margin=new Thickness(0),BorderThickness=new Thickness(0),CornerRadius=new CornerRadius(22),Background=Brush("CardGradient"),Padding=new Thickness(12)};
+        var frame=new Border{Margin=new Thickness(0),BorderThickness=new Thickness(0),Background=Brush("CardGradient"),Padding=new Thickness(12)};
         var layout=new DockPanel();frame.Child=layout;
         var titleBar=new DockPanel{Margin=new Thickness(0,0,0,10)};DockPanel.SetDock(titleBar,Dock.Top);layout.Children.Add(titleBar);
         var close=new Button{Content=FeatherIcons.Make("x"),Width=34,Height=32,Padding=new Thickness(0),Margin=new Thickness(8,0,0,0),ToolTip="关闭"}; close.Click+=(_,_)=>Close();DockPanel.SetDock(close,Dock.Right);titleBar.Children.Add(close);

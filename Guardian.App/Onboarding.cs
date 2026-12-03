@@ -11,7 +11,16 @@ public partial class MainWindow
         try{if(ProfileStore.Load<GuidePreference>("guide-v202.json")?.Seen==true)return;}catch(Exception ex){StartupLog.Write("Guide state: "+ex.Message);}
         if(!closed)await ShowGuideAsync();
     }
-    private async void Help_Click(object sender,RoutedEventArgs e){if(!Busy&&!showingGuide)await ShowGuideAsync();}
+    private async void Help_Click(object sender,RoutedEventArgs e)
+    {
+        if (Busy || showingGuide) return;
+        if (scanMode.Quick)
+        {
+            GlassMessage.Show(this,"选择游戏后点击“扫描模组”。结果按模组显示直接文件下载、疑似下载落盘和 Steam 工坊统计异常。\n\n点击任一结果查看线索，可通过标题栏管理可信作者。需要自定义目录或查看完整扫描结果时，可切换到专业模式。","快速模式使用指南");
+            return;
+        }
+        await ShowGuideAsync();
+    }
     private async Task ShowGuideAsync()
     {
         if(Busy||showingGuide)return;
@@ -20,7 +29,7 @@ public partial class MainWindow
         var panel=new DockPanel{Margin=new Thickness(12)};var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};DockPanel.SetDock(actions,Dock.Bottom);panel.Children.Add(actions);
         var back=w.ActionButton("上一步");var next=w.ActionButton("下一步",true);var skip=w.ActionButton("稍后再说");actions.Children.Add(skip);actions.Children.Add(back);actions.Children.Add(next);
         var content=new StackPanel();panel.Children.Add(new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});w.SetBody(panel);
-        int step=0;var online=new CheckBox{Content="在线获取实际工坊 Mod 名称（仅发送工坊 ID）",IsChecked=TitleBox.IsChecked};
+        int step=0;var online=new CheckBox{Content="显示在线工坊标题",IsChecked=TitleBox.IsChecked};
         var pages=new (string Head,string Body)[]{("01 / 选择范围","软件会识别本机 Steam 游戏和已有工坊目录。可选一个游戏，也可以检查所有已识别的模组目录；不会默认扫描游戏本体。其他本地 Mod 目录需手动添加。"),("02 / 理解风险","红色：高危线索，优先人工复核。\n黄色：需复核，联网不等于木马。\n紫色：未知或检查不完整。\n绿色：当前未发现风险，不保证安全。"),("03 / 开始检查","推荐扫描使用哈希缓存；变化文件会重新分析。不执行、不删除任何 Mod；默认不提交样本。可主动开启 Windows 防病毒引擎，提供程序可能使用云保护。隔离、联网信誉查询及安全启动都需要你主动操作。")};
         void Render(){content.Children.Clear();content.Children.Add(new TextBlock{Text=pages[step].Head,FontSize=25,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,6,0,18)});content.Children.Add(new TextBlock{Text=pages[step].Body,TextWrapping=TextWrapping.Wrap,LineHeight=25,FontSize=15,Margin=new Thickness(0,0,0,20)});if(step==2){content.Children.Add(online);content.Children.Add(new TextBlock{Text=$"已识别 {catalog.Count} 个游戏，{catalog.Count(g=>g.Roots.Count>0)} 个有自动扫描目录。",TextWrapping=TextWrapping.Wrap,Foreground=w.Brush("SubtleBrush"),Margin=new Thickness(0,12,0,0)});}back.IsEnabled=step>0;next.Content=step==2?"开始推荐扫描":"下一步";}
         back.Click+=(_,_)=>{if(step>0){step--;Render();}};next.Click+=(_,_)=>{if(step<2){step++;Render();}else{choice=1;w.DialogResult=true;}};skip.Click+=(_,_)=>{choice=2;w.DialogResult=false;};Render();
@@ -85,6 +94,11 @@ public partial class MainWindow
     private void ExplainSelection(ScanRow? row)
     {
         if(RiskExplanation==null)return;
+        if (row?.IsWorkshopFinding == true)
+        {
+            RiskExplanation.Text = "高风险：Steam 工坊公开统计异常，请查看具体数值。统计线索本身无法确认文件行为。";
+            return;
+        }
         RiskExplanation.Text=row==null?"选中结果后，会显示风险含义和推荐操作。":row.Analysis.Risk switch{
             Risk.Critical=>"极高风险：发现文件下载能力、严重行为组合或名单线索。先停止使用此 Mod，人工核对证据。确认恶意后取消订阅或隔离。",
             Risk.High=>"高风险：存在敏感行为。先查看证据，必要时向作者或安全人员核实，再决定是否隔离。",

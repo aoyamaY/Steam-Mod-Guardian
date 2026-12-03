@@ -16,7 +16,11 @@ public sealed class Scanner
         if (!File.Exists(BlacklistPath)) File.WriteAllText(BlacklistPath,"# 每行一个经核实的 SHA-256（64位十六进制）；# 为注释。默认无黑名单。\n");
     }
     public static void Export(ScanReport report,string path) => File.WriteAllText(path,JsonSerializer.Serialize(report,Json));
-    public ScanReport Scan(IEnumerable<string> inputs, bool force, IProgress<ScanProgress>? progress, CancellationToken ct, YaraScan? yara = null, bool useAmsi = false)
+    public ScanReport Scan(IEnumerable<string> inputs, bool force, IProgress<ScanProgress>? progress, CancellationToken ct, YaraScan? yara = null, bool useAmsi = false) =>
+        ScanAsync(inputs, force, progress, ct, yara, useAmsi).GetAwaiter().GetResult();
+
+    public async Task<ScanReport> ScanAsync(IEnumerable<string> inputs, bool force, IProgress<ScanProgress>? progress, CancellationToken ct,
+        YaraScan? yara = null, bool useAmsi = false, WorkshopScanOptions? workshop = null)
     {
         var warnings = new List<string>();
         using var amsi=useAmsi?new AmsiEngine():null;
@@ -44,20 +48,53 @@ public sealed class Scanner
         if(yara!=null && roots.Any(r=>yara.IsInside(r))) {warnings.Add("YARA 配置位于待扫描目录内，已拒绝运行；请选择独立可信安装位置。");yara=null;}
         var files = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach(var root in roots)
+        var packages = new Dictionary<string, (string Root, string AppId, string Id)>(StringComparer.OrdinalIgnoreCase);
+        void Walk(string start, string root, bool deferWorkshop)
         {
-            var todo=new Stack<string>(); todo.Push(root);
+            var todo=new Stack<string>(); todo.Push(start);
             while(todo.Count>0)
             {
-                ct.ThrowIfCancellationRequested(); var dir=todo.Pop(); if(!dirs.Add(dir)) continue;
+                ct.ThrowIfCancellationRequested(); var dir=todo.Pop(); if(dirs.Contains(dir)) continue;
                 try
                 {
                     if(!Quarantine.NoReparse(dir)||Quarantine.Inside(dir,Quarantine.DefaultVault)) { warnings.Add("跳过重解析点目录："+dir); continue; }
+                    if (deferWorkshop)
+                    {
+                        var (appId, id) = SteamCatalog.WorkshopIdentity(dir);
+                        if (id.Length > 0) { packages.TryAdd(dir, (root, appId, id)); continue; }
+                    }
+                    dirs.Add(dir);
                     foreach(var sub in Directory.EnumerateDirectories(dir)) todo.Push(sub);
                     foreach(var file in Directory.EnumerateFiles(dir)) if(Exts.Contains(Path.GetExtension(file))||DeepInspection.Scripts.Contains(Path.GetExtension(file))||(PayloadInspection.BlobExtension(Path.GetExtension(file))&&PayloadInspection.Candidate(file))) files.TryAdd(file,root);
                 }
                 catch(Exception ex) { warnings.Add("目录未完整扫描："+dir+" — "+ex.Message); }
             }
+        }
+        foreach (var root in roots) Walk(root, root, workshop != null);
+        var workshopWarnings = new List<string>();
+        Dictionary<string, WorkshopScreening.Result> metadata = workshop == null ? [] : await WorkshopScreening.ResolveAsync(
+            packages.Values.Select(package => (package.AppId, package.Id)), workshop, workshopWarnings, progress, ct).ConfigureAwait(false);
+        warnings.AddRange(workshopWarnings);
+        var skipped = new HashSet<string>();
+        var findings = new List<ScanRow>();
+        var reported = new HashSet<string>();
+        foreach (var (dir, package) in packages)
+        {
+            var item = metadata.GetValueOrDefault(package.Id);
+            if (item?.Item.AppId != package.AppId) item = null;
+            if (workshop != null && item?.Trusted == true &&
+                workshop.SteamWorkshopRoots.Any(root => Path.GetFileName(root) == package.AppId &&
+                    Quarantine.Inside(dir, Path.Combine(root, package.Id))))
+            {
+                skipped.Add(package.Id);
+                continue;
+            }
+            Walk(dir, package.Root, false);
+            if (item?.Evidence.Count > 0 && reported.Add(package.Id))
+                findings.Add(new(item.Item.Title.Length > 0 && workshop?.ShowTitles == true ? item.Item.Title : package.Id,
+                    package.Id, dir, "", 0, new(Risk.High, "工坊统计", item.Evidence), false)
+                    { AppId = package.AppId, AuthorId = item.Item.AuthorId, IsWorkshopFinding = true,
+                        NameSource = workshop?.ShowTitles == true && item.Item.Title.Length > 0 ? "Steam 工坊" : "目录/ID", Change = "—" });
         }
         var rows = new List<ScanRow>(); int done=0;
         foreach(var (file,root) in files.OrderBy(x=>x.Key,StringComparer.OrdinalIgnoreCase))
@@ -88,7 +125,12 @@ public sealed class Scanner
             }
             catch(OperationCanceledException) { throw; }
             catch(Exception ex) { result=new(Risk.Unknown,"未完成",[],ex.Message); }
-            rows.Add(new ScanRow(localName,workshopId,file,hash,size,result,cached){AppId=appId,NameSource=localName==mod?"目录/ID":"本地元数据"}); done++;
+            var item = metadata.GetValueOrDefault(workshopId)?.Item;
+            if (item?.AppId != appId) item = null;
+            bool onlineTitle = workshop?.ShowTitles == true && item?.Title.Length > 0;
+            rows.Add(new ScanRow(onlineTitle ? item!.Title : localName,workshopId,file,hash,size,result,cached)
+                {AppId=appId, AuthorId=item?.AuthorId??"", ModDirectory=first==Path.GetFileName(file)?root:Path.Combine(root,first),
+                    NameSource=onlineTitle?"Steam 工坊":localName==mod?"目录/ID":"本地元数据"}); done++;
         }
         // Identical normalized suspicious methods across different package identities are a lead, not a malware verdict.
         string Identity(ScanRow r)=>r.WorkshopId.Length>0?"workshop:"+r.WorkshopId:Path.GetDirectoryName(r.Path)??r.Mod;
@@ -106,6 +148,8 @@ public sealed class Scanner
         IlSimilarity.Annotate(rows,ct);
         if(canCache) try { var temp=cachePath+"."+Guid.NewGuid().ToString("N")+".tmp"; File.WriteAllText(temp,JsonSerializer.Serialize(new CacheData(Rules.Version,cache.TakeLast(5000).ToDictionary(x=>x.Key,x=>x.Value)),Json)); File.Move(temp,cachePath,true); } catch(Exception ex) { warnings.Add("缓存保存失败："+ex.Message); }
         progress?.Report(new(done,files.Count,"扫描结束"));
-        return new(DateTimeOffset.Now,Rules.Version,roots.ToList(),rows,warnings);
+        rows.AddRange(findings);
+        return new(DateTimeOffset.Now,Rules.Version,roots.ToList(),rows,warnings)
+            { TrustedItemsSkipped = skipped.Count, WorkshopWarnings = workshopWarnings };
     }
 }

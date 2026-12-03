@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Security.Cryptography;
 using System.Text;
 namespace Guardian.Core;
-public sealed record UserProfile(List<string> SelectedIds,Dictionary<string,List<string>> ExtraRoots,List<string> UnassignedRoots,bool Monitor,bool QueryTitles);
+public sealed record UserProfile(List<string> SelectedIds,Dictionary<string,List<string>> ExtraRoots,List<string> UnassignedRoots,bool Monitor,bool QueryTitles,bool ScreenWorkshop = true);
 public sealed record SavedBaseline(string Key, List<ScanRow> Rows,List<string> Changes);
 public static class ProfileStore
 {

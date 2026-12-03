@@ -18,7 +18,7 @@ static byte[] Fixture(bool network, bool process, bool separate=false)
     if(process){var p=separate?Create("Independent"):m;AddReference(p,"System.Diagnostics","Process","Start");if(separate)p.Body.GetILProcessor().Emit(OpCodes.Ret);}
     m.Body.GetILProcessor().Emit(OpCodes.Ret);using var ms=new MemoryStream();module.Write(ms);return ms.ToArray();
 }
-static void Check(string name,Risk actual,Risk expected){if(actual!=expected)throw new Exception($"{name}: expected {expected}, got {actual}");Console.WriteLine($"PASS {name}");}
+static void Check<T>(string name,T actual,T expected){if(!EqualityComparer<T>.Default.Equals(actual,expected))throw new Exception($"{name}: expected {expected}, got {actual}");Console.WriteLine($"PASS {name}");}
 Check("ordinary",Rules.Inspect(Fixture(false,false),".dll").Risk,Risk.Clear);
 Check("network only",Rules.Inspect(Fixture(true,false),".dll").Risk,Risk.Review);
 Check("correlated calls",Rules.Inspect(Fixture(true,true),".dll").Risk,Risk.Critical);
@@ -41,6 +41,35 @@ static void Equal(string name,string actual,string expected){if(actual!=expected
 Equal("direct download",Rules.Inspect(DownloadFixture("DownloadFileAsync",false),".dll").Download,"直接文件下载 API");
 Equal("download to disk candidate",Rules.Inspect(DownloadFixture("DownloadData",true),".dll").Download,"疑似下载落盘");
 Equal("download bytes only",Rules.Inspect(DownloadFixture("DownloadData",false),".dll").Download,"接收数据/流（未见落盘）");
+var workshopNow = DateTimeOffset.Parse("2026-12-01T12:00:00Z");
+var workshopPage = """
+    <script>var publishedfileid = '456';</script>
+    <div class="numRatings">1,011 ratings</div>
+    <div class="workshopItemRatings">
+    <div class="review_award" data-reactioncount="7"></div>
+    <div class="review_award" data-reactioncount="4"></div>
+    <div class="review_award more_btn" data-count="11"></div></div>
+    <div class="workshopItemDescriptionTitle">Description</div>
+    <div data-reactioncount="999">Not Steam counters</div>
+    """;
+var counts = WorkshopScreening.ParsePage(workshopPage, "456");
+Check("workshop ratings parsed", counts.Ratings ?? -1, 1011L);
+Check("workshop award count avoids expanded total and description", counts.Awards ?? -1, 11L);
+Check("workshop page must match requested item", WorkshopScreening.ParsePage(workshopPage, "789").Ratings.HasValue, false);
+var sevenDaysAgo = workshopNow.AddDays(-7);
+Check("workshop checks all three signals at the inclusive seven-day boundary",
+    WorkshopScreening.Evaluate(100, 99, sevenDaysAgo, workshopNow, new(11, 11)).Count, 3);
+Check("workshop threshold equality does not trigger",
+    WorkshopScreening.Evaluate(110, 110, sevenDaysAgo, workshopNow, new(11, 11)).Count, 0);
+Check("workshop ignores all statistics for older items",
+    WorkshopScreening.Evaluate(100, 99, sevenDaysAgo.AddSeconds(-1), workshopNow, counts).Count, 0);
+Check("workshop ignores items with unknown or future publication times",
+    WorkshopScreening.Evaluate(100, 99, null, workshopNow, counts).Count +
+    WorkshopScreening.Evaluate(100, 99, workshopNow.AddSeconds(1), workshopNow, counts).Count, 0);
+Check("missing workshop ratings and awards leave the subscriber test usable",
+    WorkshopScreening.Evaluate(100, 99, workshopNow.AddDays(-1), workshopNow, null).Count, 1);
+Check("Steam user ID is valid", WorkshopScreening.IsAuthorId("76561197993690125"), true);
+Check("Workshop item ID is not a Steam user ID", WorkshopScreening.IsAuthorId("2559826227"), false);
 var a=Rules.Inspect(DownloadFixture("DownloadFileAsync",false),".dll");
 if(a.Fingerprints==null||a.Fingerprints.Count==0)throw new Exception("missing normalized fingerprint");
 Equal("normalized fingerprint stable",a.Fingerprints[0],Rules.Inspect(DownloadFixture("DownloadFileAsync",false),".dll").Fingerprints![0]);
